@@ -1,0 +1,110 @@
+# HW1
+人臉瞳孔偵測
+import numpy as np
+import cv2
+from google.colab.patches import cv2_imshow
+import math
+
+im = cv2.imread('/content/eye.jpg')
+
+if im is None:
+    print("Error: Could not read the image.")
+else:
+    # --- 1. 影像前處理 ---
+    imgray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+    
+    # 黑帽運算：抓取深色特徵
+    kernel_bh = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    blackhat = cv2.morphologyEx(imgray, cv2.MORPH_BLACKHAT, kernel_bh)
+    
+    # 中值濾波：去噪
+    blurred = cv2.medianBlur(blackhat, 7)
+    
+    # 二值化
+    ret, thresh = cv2.threshold(blurred, 80, 255, cv2.THRESH_BINARY)
+    
+    # 閉合運算：填補孔洞
+    kernel_c = np.ones((5, 5), np.uint8)
+    cleaned_thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel_c)
+
+    # 顯示前處理關鍵結果
+    print("### [步驟 1] 前處理診斷 ###")
+    print("二值化清理結果 (應可見到瞳孔白點):")
+    cv2_imshow(cleaned_thresh)
+
+    # --- 2. 尋找輪廓與候選人篩選 ---
+    contours, _ = cv2.findContours(cleaned_thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    
+    candidates = []
+    for cnt in contours:
+        area = cv2.contourArea(cnt)
+        if area < 30: continue
+        
+        perimeter = cv2.arcLength(cnt, True)
+        circularity = (4 * np.pi * area) / (perimeter ** 2) if perimeter > 0 else 0
+        
+        if circularity > 0.4:
+            M = cv2.moments(cnt)
+            if M["m00"] != 0:
+                cX = int(M["m10"] / M["m00"])
+                cY = int(M["m01"] / M["m00"])
+                candidates.append({'cnt': cnt, 'x': cX, 'y': cY, 'area': area})
+
+    # --- 3. 輸出全輪廓圖 (藍色) ---
+    img_all = im.copy()
+    cv2.drawContours(img_all, contours, -1, (255, 0, 0), 1)
+    print("\n### [步驟 2] 所有偵測到的原始輪廓 (藍色) ###")
+    cv2_imshow(img_all)
+
+    # --- 4. 輸出單眼結果 (最圓且最小的輪廓) ---
+    img_single = im.copy()
+    if candidates:
+        # 在所有候選圓中找面積最小的一個
+        single_pupil = min(candidates, key=lambda x: x['area'])
+        cv2.drawContours(img_single, [single_pupil['cnt']], -1, (0, 255, 0), 2)
+        print("\n### [步驟 3] 單眼偵測結果 (綠色：全場最小圓) ###")
+        cv2_imshow(img_single)
+    else:
+        print("\n[!] 單眼偵測失敗：未找到符合圓形特徵的輪廓。")
+
+    # --- 5. 輸出雙眼結果 (右向左搜尋策略) ---
+    img_dual = im.copy()
+    # 排序：由右往左 (X 大到小)
+    candidates_sorted = sorted(candidates, key=lambda k: k['x'], reverse=True)
+    
+    found_pair = False
+    if len(candidates_sorted) >= 2:
+        for i in range(len(candidates_sorted)):
+            right_eye = candidates_sorted[i]
+            for j in range(i + 1, len(candidates_sorted)):
+                left_eye = candidates_sorted[j]
+                
+                # 配對條件
+                y_diff = abs(right_eye['y'] - left_eye['y'])
+                area_ratio = min(right_eye['area'], left_eye['area']) / max(right_eye['area'], left_eye['area'])
+                x_dist = abs(right_eye['x'] - left_eye['x'])
+
+                if y_diff < 30 and area_ratio > 0.6 and x_dist > 0:
+                    # 繪製雙眼輪廓
+                    cv2.drawContours(img_dual, [right_eye['cnt']], -1, (0, 0, 255), 2)
+                    cv2.drawContours(img_dual, [left_eye['cnt']], -1, (0, 0, 255), 2)
+                    
+                    # 計算距離
+                    dist = math.sqrt((right_eye['x'] - left_eye['x'])**2 + (right_eye['y'] - left_eye['y'])**2)
+                    
+                    print("\n### [步驟 4] 雙眼偵測結果 (紅色：配對成功) ###")
+                    cv2_imshow(img_dual)
+                    
+                    print("-" * 30)
+                    print(f"✅ 雙眼配對資訊：")
+                    print(f"右瞳孔中心: ({right_eye['x']}, {right_eye['y']})")
+                    print(f"左瞳孔中心: ({left_eye['x']}, {left_eye['y']})")
+                    print(f"兩瞳孔間距: {dist:.2f} 像素")
+                    print("-" * 30)
+                    
+                    found_pair = True
+                    break
+            if found_pair: break
+
+    if not found_pair:
+        print("\n[!] 雙眼配對失敗：未找到符合對稱條件的目標。")
